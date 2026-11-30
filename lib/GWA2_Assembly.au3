@@ -1295,19 +1295,27 @@ EndFunc
 #Region Other Functions
 ;~ Internal use only.
 Func SafeEnqueue($ptr, $size)
-	If Not IsMemoryWritable(GetProcessHandle(), 256 * $queue_counter + $queue_base_address, $size) Then
+	; Slot read once, counter set from it - see Enqueue
+	Local $index = $queue_counter
+	If Not IsMemoryWritable(GetProcessHandle(), 256 * $index + $queue_base_address, $size) Then
 		Return False
 	EndIf
-	SafeDllCall13($kernel_handle, 'int', 'WriteProcessMemory', 'int', GetProcessHandle(), 'int', 256 * $queue_counter + $queue_base_address, 'ptr', $ptr, 'int', $size, 'int', 0)
-	$queue_counter = Mod($queue_counter + 1, $queue_size)
+	SafeDllCall13($kernel_handle, 'int', 'WriteProcessMemory', 'int', GetProcessHandle(), 'int', 256 * $index + $queue_base_address, 'ptr', $ptr, 'int', $size, 'int', 0)
+	$queue_counter = Mod($index + 1, $queue_size)
 	Return True
 EndFunc
 
 
 ;~ Internal use only.
+;~ The injected reader runs the slots strictly in order and waits on an empty one. An Adlib can interrupt
+;~ this function between its statements and enqueue its own command; incrementing the global counter after
+;~ that would move it twice and leave one slot empty, stalling every later command until the counter wraps
+;~ round the whole queue. Reading the slot once and setting the counter from it means an interleaved
+;~ enqueue reuses the slot instead: at worst one of the two commands is overwritten or runs late.
 Func Enqueue($ptr, $size)
-	SafeDllCall13($kernel_handle, 'int', 'WriteProcessMemory', 'int', GetProcessHandle(), 'int', 256 * $queue_counter + $queue_base_address, 'ptr', $ptr, 'int', $size, 'int', 0)
-	$queue_counter = Mod($queue_counter + 1, $queue_size)
+	Local $index = $queue_counter
+	SafeDllCall13($kernel_handle, 'int', 'WriteProcessMemory', 'int', GetProcessHandle(), 'int', 256 * $index + $queue_base_address, 'ptr', $ptr, 'int', $size, 'int', 0)
+	$queue_counter = Mod($index + 1, $queue_size)
 	Return True
 EndFunc
 
