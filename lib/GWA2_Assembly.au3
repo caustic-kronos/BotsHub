@@ -421,7 +421,7 @@ Func RegisterScanPatterns()
 	AddScanPattern('MyID',						'83EC08568BF13B15',														-0x3,	'ptr')
 	; Map patterns
 	AddScanPattern('Move',						'558BEC83EC208D45F0',													0x1,	'func')
-	AddScanPattern('ClickCoords',				'8B451C85C0741CD945F8',													0xD,	'ptr')
+	AddScanPattern('ClickCoords',				'D91D????????D945FCD91D????????C705????????FFFFFFFF',					0x3,	'ptr')
 	AddScanPattern('InstanceInfo',				'6A2C50E80000000083C408C7',												0xE,	'ptr')
 	AddScanPattern('WorldConst',				'8D0476C1E00405',														0x8,	'ptr')
 	AddScanPattern('Region',					'6A548D46248908',														-0x3,	'ptr')
@@ -434,11 +434,11 @@ Func RegisterScanPatterns()
 	AddScanPattern('PartySearchButtonCallback',	'8B450883EC08568BF18B480483F90E',										-0x2,	'func')
 	AddScanPattern('PartyWindowButtonCallback',	'837d0800578bf97411',													-0x2,	'func')
 	AddScanPattern('EnterMission',				'83C902890A5D',															0x24,	'func')
-	AddScanPattern('SetDifficulty',				'83C41C682A010010',														0x8C,	'func')
+	AddScanPattern('SetDifficulty',				'833B000F85????????FF7020E8',											0xD,	'func')
 	AddScanPattern('OpenChest',					'83C901894B24',															0x29,	'func')
 	AddScanPattern('Dialog',					'894B248B4B2883E900',													0x16,	'func')
 	AddScanPattern('AiMode',					'683A000010FF36',														0x1,	'ptr')
-	AddScanPattern('HeroCommand',				'33D268E0010000',														0x1,	'ptr')
+	AddScanPattern('HeroCommand',				'33D268E001000068????????8D4A08',										0x1,	'ptr')
 	AddScanPattern('HeroSkills',				'8B4E04505185FF',														0x1,	'ptr')
 	AddScanPattern('PlayerAdd',					'',																		'',		'ptr',	'P:\Code\Gw\Ui\Game\Party\PtInvite.cpp',	'm_invitePlayerId')
 	AddScanPattern('PlayerKick',				'',																		'',		'ptr',	'P:\Code\Gw\Ui\Game\Party\PtUtil.cpp',		'playerId == MissionCliGetPlayerId()')
@@ -449,7 +449,7 @@ Func RegisterScanPatterns()
 	AddScanPattern('Render',					'F6C401741C68',															-0x68,	'hook')
 	AddScanPattern('LoadFinished',				'2BD9C1E303',															0xA0,	'hook')
 	AddScanPattern('Trader',					'8D4DFC51576A5650',														-0x3C,	'hook')
-	AddScanPattern('TradePartner',				'6A008D45F8C745F801000000',												-0xC,	'hook')
+	AddScanPattern('TradePartner',				'6A008D45F8C745F8010000005068????????89',								-0xC,	'hook')
 	; EncString Decoding
 	AddScanPattern('ValidateAsyncDecodeStr',	'',																		'',		'func',	'P:\Code\Engine\Text\TextApi.cpp',			'codedString')
 	If IsDeclared('CHAT_LOG_STRUCT') Then AddChatLogScanPattern()
@@ -1295,19 +1295,27 @@ EndFunc
 #Region Other Functions
 ;~ Internal use only.
 Func SafeEnqueue($ptr, $size)
-	If Not IsMemoryWritable(GetProcessHandle(), 256 * $queue_counter + $queue_base_address, $size) Then
+	; Slot read once, counter set from it - see Enqueue
+	Local $index = $queue_counter
+	If Not IsMemoryWritable(GetProcessHandle(), 256 * $index + $queue_base_address, $size) Then
 		Return False
 	EndIf
-	SafeDllCall13($kernel_handle, 'int', 'WriteProcessMemory', 'int', GetProcessHandle(), 'int', 256 * $queue_counter + $queue_base_address, 'ptr', $ptr, 'int', $size, 'int', 0)
-	$queue_counter = Mod($queue_counter + 1, $queue_size)
+	SafeDllCall13($kernel_handle, 'int', 'WriteProcessMemory', 'int', GetProcessHandle(), 'int', 256 * $index + $queue_base_address, 'ptr', $ptr, 'int', $size, 'int', 0)
+	$queue_counter = Mod($index + 1, $queue_size)
 	Return True
 EndFunc
 
 
 ;~ Internal use only.
+;~ The injected reader runs the slots strictly in order and waits on an empty one. An Adlib can interrupt
+;~ this function between its statements and enqueue its own command; incrementing the global counter after
+;~ that would move it twice and leave one slot empty, stalling every later command until the counter wraps
+;~ round the whole queue. Reading the slot once and setting the counter from it means an interleaved
+;~ enqueue reuses the slot instead: at worst one of the two commands is overwritten or runs late.
 Func Enqueue($ptr, $size)
-	SafeDllCall13($kernel_handle, 'int', 'WriteProcessMemory', 'int', GetProcessHandle(), 'int', 256 * $queue_counter + $queue_base_address, 'ptr', $ptr, 'int', $size, 'int', 0)
-	$queue_counter = Mod($queue_counter + 1, $queue_size)
+	Local $index = $queue_counter
+	SafeDllCall13($kernel_handle, 'int', 'WriteProcessMemory', 'int', GetProcessHandle(), 'int', 256 * $index + $queue_base_address, 'ptr', $ptr, 'int', $size, 'int', 0)
+	$queue_counter = Mod($index + 1, $queue_size)
 	Return True
 EndFunc
 
@@ -1427,63 +1435,39 @@ Func AssemblerCreateScanProcedure($gwBaseAddress)
 	_('pushad')
 	_('mov ecx,' & Hex($gwBaseAddress, 8))
 	_('mov esi,ScanProc')
+	; Compare the whole pattern at each position: a running match reset on a mismatch could swallow
+	; a real match starting inside a false one. [+8] gets the last byte of the last match.
 	_('ScanLoop:')
 	_('inc ecx')
-	_('mov al,byte[ecx]')
 	; First pattern - BasePointer
 	_('mov edx,' & $scan_patterns[0][0])
 
 	_('ScanInnerLoop:')
-	_('mov ebx,dword[edx]')
-	_('cmp ebx,-1')
-	_('jnz ScanContinue')
-	_('add edx,50')
-	_('cmp edx,esi')
-	_('jnz ScanInnerLoop')
-	_('cmp ecx,' & SwapEndian(Hex($gwBaseAddress + $offset, 8)))
-	_('jnz ScanLoop')
-	_('jmp ScanExit')
+	_('xor ebx,ebx')
 
-	_('ScanContinue:')
-	_('lea edi,dword[edx+ebx]')
-	_('add edi,C')
-	_('mov ah,byte[edi]')
-	_('cmp al,ah')
-	_('jz ScanMatched')
+	_('ScanCompare:')
+	_('mov ah,byte[edx+ebx+C] -> 8A 64 1A 0C')
+	; 00 in a pattern matches any byte
 	_('cmp ah,00')
-	_('jz ScanMatched')
-	_('mov dword[edx],0')
-	_('add edx,50')
-	_('cmp edx,esi')
-	_('jnz ScanInnerLoop')
-	_('cmp ecx,' & SwapEndian(Hex($gwBaseAddress + $offset, 8)))
-	_('jnz ScanLoop')
-	_('jmp ScanExit')
+	_('jz ScanByteOk')
+	_('mov al,byte[ecx+ebx] -> 8A 04 19')
+	_('cmp al,ah')
+	_('jnz ScanNext')
 
-	_('ScanMatched:')
+	_('ScanByteOk:')
 	_('inc ebx')
-	_('mov edi,dword[edx+4]')
-	_('cmp ebx,edi')
-	_('jz ScanFound')
-	_('mov dword[edx],ebx')
-	_('add edx,50')
-	_('cmp edx,esi')
-	_('jnz ScanInnerLoop')
-	_('cmp ecx,' & SwapEndian(Hex($gwBaseAddress + $offset, 8)))
-	_('jnz ScanLoop')
-	_('jmp ScanExit')
+	_('cmp ebx,dword[edx+4] -> 3B 5A 04')
+	_('jnz ScanCompare')
+	_('lea edi,dword[ecx+ebx-1] -> 8D 7C 19 FF')
+	_('mov dword[edx+8],edi -> 89 7A 08')
 
-	_('ScanFound:')
-	_('lea edi,dword[edx+8]')
-	_('mov dword[edi],ecx')
-	_('mov dword[edx],-1')
+	_('ScanNext:')
 	_('add edx,50')
 	_('cmp edx,esi')
 	_('jnz ScanInnerLoop')
 	_('cmp ecx,' & SwapEndian(Hex($gwBaseAddress + $offset, 8)))
 	_('jnz ScanLoop')
 
-	_('ScanExit:')
 	_('popad')
 	_('retn')
 EndFunc

@@ -2426,8 +2426,10 @@ EndFunc
 ;~ channel: 2=GWCA1, 3=All, 6=Emote, 7=Warning, 9=Guild, 11=Group
 Func WriteChat($message, $sender = '[Bhub]', $channel = 6)
 	Local $processHandle = GetProcessHandle()
-	Local $address = 256 * $queue_counter + $queue_base_address
-	$queue_counter = Mod($queue_counter + 1, $queue_size)
+	; Slot read once, counter set from it - see Enqueue
+	Local $index = $queue_counter
+	Local $address = 256 * $index + $queue_base_address
+	$queue_counter = Mod($index + 1, $queue_size)
 
 	If StringLen($message) > 100 Then $message = StringLeft($message, 100)
 	; Slot: 256 bytes, struct: 20 bytes → 118 wchars available (incl null).
@@ -2481,8 +2483,10 @@ EndFunc
 ;~ Send a message to chat.
 Func SendChat($message, $channel = '!')
 	Local $processHandle = GetProcessHandle()
-	Local $address = 256 * $queue_counter + $queue_base_address
-	$queue_counter = Mod($queue_counter + 1, $queue_size)
+	; Slot read once, counter set from it - see Enqueue
+	Local $index = $queue_counter
+	Local $address = 256 * $index + $queue_base_address
+	$queue_counter = Mod($index + 1, $queue_size)
 	If StringLen($message) > 120 Then $message = StringLeft($message, 120)
 
 	MemoryWrite($processHandle, $address + 12, $channel & $message, 'wchar[122]')
